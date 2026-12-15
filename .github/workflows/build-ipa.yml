@@ -13,9 +13,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Generate app icon asset
         run: |
-          python3 -m pip install --quiet cairosvg
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet cairosvg
           mkdir -p Assets.xcassets/AppIcon.appiconset
-          python3 - <<'PY'
+          .venv/bin/python - <<'PY'
           import cairosvg
           cairosvg.svg2png(url="Assets/AppIcon.svg", write_to="Assets.xcassets/AppIcon.appiconset/AppIcon.png", output_width=1024, output_height=1024)
           PY
