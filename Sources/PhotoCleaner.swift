@@ -71,21 +71,68 @@ actor Scanner {
     @Published var notice = ""
     @Published var busy = false
     @Published var deleting = false
+    @Published var isRequestingAccess = false
+    @Published var showAlert = false
+    @Published var alertTitle = ""
+    @Published var alertMessage = ""
+    @Published var showSettingsAction = false
     private var job: Task<Void, Never>?
     private var generation = UUID()
     private let scanner = Scanner()
     override init() { super.init(); PHPhotoLibrary.shared().register(self) }
     deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) { Task { @MainActor [weak self] in self?.reload() } }
-    func authorize() async { permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite); reload() }
+    private var hasPhotoAccess: Bool { permission == .authorized || permission == .limited }
+
+    func present(_ title: String, _ message: String, settings: Bool = false) {
+        alertTitle = title; alertMessage = message; showSettingsAction = settings; showAlert = true
+    }
+    func openSettings() {
+        guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
+        UIApplication.shared.open(url)
+    }
+    func authorize() async {
+        guard !isRequestingAccess else { return }
+        permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        switch permission {
+        case .notDetermined:
+            isRequestingAccess = true
+            let result = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            isRequestingAccess = false; permission = result
+            if result == .authorized || result == .limited {
+                reload()
+                present("相册已授权", result == .limited ? "当前可访问你选择的照片。你可以稍后在系统设置中扩大访问范围。" : "已获得照片访问权限，正在加载相册。")
+            } else if result == .denied {
+                present("尚未获得照片权限", "iOS 没有授予照片访问权限。请前往设置，在“照片”中允许“照片清理”访问。", settings: true)
+            } else {
+                present("无法访问照片", "当前设备限制了照片访问。请检查系统的屏幕使用时间或设备管理限制。", settings: true)
+            }
+        case .authorized, .limited:
+            reload(); present("相册已就绪", "已同步当前可访问的照片与视频。")
+        case .denied:
+            present("需要照片访问权限", "你之前拒绝了照片访问。iOS 不会再次弹出授权窗口，请前往设置 → 照片，允许“照片清理”访问。", settings: true)
+        case .restricted:
+            present("照片访问受限", "此设备的系统限制阻止了照片访问，请检查屏幕使用时间或设备管理设置。", settings: true)
+        @unknown default:
+            present("无法确认权限状态", "请检查 iPhone 的照片隐私设置后重试。", settings: true)
+        }
+    }
+    func refreshAccess() {
+        permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if hasPhotoAccess { reload() } else { items = []; selected = [] }
+    }
     func reload() {
-        stop(); permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        stop()
+        permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         duplicates = []; similar = []; Images.shared.clear()
-        guard permission == .authorized || permission == .limited else { items = []; selected = []; return }
-        let options = PHFetchOptions(); options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        guard hasPhotoAccess else { items = []; selected = []; return }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let result: PHFetchResult<PHAsset> = PHAsset.fetchAssets(with: options)
-        var new: [Item] = []; result.enumerateObjects { asset, _, _ in new.append(Item(asset: asset)) }
-        items = new; selected.formIntersection(Set(new.map(\.id)))
+        var new: [Item] = []
+        result.enumerateObjects { asset, _, _ in new.append(Item(asset: asset)) }
+        items = new
+        selected.formIntersection(Set(new.map(\.id)))
     }
     func groups(_ c: Category) -> [PhotoGroup] {
         switch c { case .duplicates: return duplicates; case .similar: return similar; default: return [] }
@@ -156,26 +203,146 @@ actor Scanner {
 @MainActor struct Home: View {
     @StateObject private var library = Library()
     @Environment(\.scenePhase) private var phase
+    private var hasAccess: Bool { library.permission == .authorized || library.permission == .limited }
+    private let columns = [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)]
+
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
-                    Text("让相册轻一点").font(.largeTitle.bold())
-                    Text("本地检测 · 由你决定保留什么").foregroundStyle(.secondary)
-                    if library.permission == .authorized || library.permission == .limited {
-                        VStack(alignment: .leading) { Text("可访问资源").font(.subheadline); Text("\(library.items.count)").font(.system(size: 48, weight: .bold, design: .rounded)); if library.permission == .limited { Text("当前仅授权部分照片，可在系统设置扩大范围。").font(.caption) } }.frame(maxWidth: .infinity, alignment: .leading).padding(24).background(Color.teal.opacity(0.13), in: RoundedRectangle(cornerRadius: 24))
-                        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                            ForEach(Category.allCases) { category in NavigationLink { Gallery(library: library, category: category) } label: { VStack(alignment: .leading, spacing: 12) { Image(systemName: category.icon).font(.title2).foregroundStyle(.teal); Text(category.rawValue).font(.headline); Text(category == .similar || category == .duplicates ? (library.list(category).isEmpty ? "按需扫描" : "\(library.list(category).count) 项") : "\(library.list(category).count) 项").font(.caption).foregroundStyle(.secondary) }.frame(maxWidth: .infinity, alignment: .leading).padding(18).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20)) }.buttonStyle(.plain) }
+                VStack(alignment: .leading, spacing: 22) {
+                    header
+                    if hasAccess {
+                        overview
+                        Text("智能整理").font(.title3.weight(.semibold))
+                        LazyVGrid(columns: columns, spacing: 12) {
+                            ForEach(Category.allCases) { category in
+                                NavigationLink { Gallery(library: library, category: category) } label: {
+                                    CategoryCard(category: category, detail: detail(for: category))
+                                }.buttonStyle(.plain)
+                            }
                         }
-                        Button { library.clearCache() } label: { Label("清理 App 缓存", systemImage: "sparkles") }.buttonStyle(.bordered)
-                        Text("文件大小为估算值；删除后通常进入最近删除，不代表立即释放空间。").font(.footnote).foregroundStyle(.secondary)
-                    } else { Button("授权访问相册") { Task { await library.authorize() } }.buttonStyle(.borderedProminent); if library.permission == .denied || library.permission == .restricted { Button("打开系统设置") { if let url = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(url) } } } }
-                }.padding(20)
-            }.background(Color(uiColor: .systemGroupedBackground)).navigationTitle("照片清理").navigationBarTitleDisplayMode(.inline)
-        }.task { library.reload() }.onChange(of: phase) { value in if value == .background { library.stop() }; if value == .active && !library.deleting && !library.busy { if PHPhotoLibrary.authorizationStatus(for: .readWrite) != library.permission { library.reload() } } }
-        .alert("提示", isPresented: Binding(get: { !library.notice.isEmpty }, set: { if !$0 { library.notice = "" } })) { Button("好") { library.notice = "" } } message: { Text(library.notice) }
+                        cacheCard
+                        Text("所有分析均在本机进行。文件大小为估算值；删除的照片通常会进入系统“最近删除”。")
+                            .font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 2)
+                    } else { permissionCard }
+                }
+                .padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 32)
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .navigationTitle("照片清理").navigationBarTitleDisplayMode(.inline)
+        }
+        .tint(Color(red: 0.12, green: 0.53, blue: 0.50))
+        .task { library.refreshAccess() }
+        .onChange(of: phase) { value in
+            if value == .active { library.refreshAccess() }
+            if value == .background { library.stop() }
+        }
+        .alert(library.alertTitle, isPresented: $library.showAlert) {
+            if library.showSettingsAction { Button("打开设置") { library.openSettings() } }
+            Button("好", role: .cancel) {}
+        } message: { Text(library.alertMessage) }
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            Text("整理相册，留住重要瞬间")
+                .font(.system(size: 28, weight: .bold, design: .rounded)).foregroundStyle(.primary)
+            Text("快速找到可整理的照片与视频").font(.subheadline).foregroundStyle(.secondary)
+        }.padding(.top, 4)
+    }
+
+    private var overview: some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading, spacing: 7) {
+                Text("当前可访问资源").font(.subheadline).foregroundStyle(.secondary)
+                Text(library.items.count.formatted()).font(.system(size: 38, weight: .semibold, design: .rounded)).foregroundStyle(.primary)
+                Text(library.permission == .limited ? "部分照片访问权限" : "照片与视频").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 8)
+            Image(systemName: "photo.stack").font(.system(size: 34)).foregroundStyle(Color.teal)
+                .frame(width: 76, height: 76).background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 22))
+        }
+        .padding(20).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+        .overlay(RoundedRectangle(cornerRadius: 22).stroke(Color.primary.opacity(0.04), lineWidth: 1))
+    }
+
+    private var permissionCard: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "photo.on.rectangle.angled").font(.system(size: 38)).foregroundStyle(Color.teal)
+                .frame(width: 88, height: 88).background(Color.teal.opacity(0.10), in: Circle())
+            Text("访问照片与视频").font(.title2.weight(.semibold))
+            Text("授权后，照片清理才能读取缩略图、识别截图和重复照片。所有分析都在你的 iPhone 本机完成，不会上传照片。")
+                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
+            Button { Task { await library.authorize() } } label: {
+                HStack(spacing: 9) {
+                    if library.isRequestingAccess { ProgressView().tint(.white) } else { Image(systemName: "lock.open") }
+                    Text(library.isRequestingAccess ? "正在请求权限…" : "授权访问相册").fontWeight(.semibold)
+                }
+                .frame(maxWidth: .infinity).padding(.vertical, 14).foregroundStyle(.white)
+                .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))
+            }.disabled(library.isRequestingAccess)
+            if library.permission == .denied || library.permission == .restricted {
+                Button("前往系统设置", action: library.openSettings).font(.subheadline.weight(.semibold))
+            }
+            Text("你可以随时在 iPhone「设置 → 隐私与安全性 → 照片」中修改权限。")
+                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+        }
+        .padding(24).frame(maxWidth: .infinity)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
+        .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.primary.opacity(0.04), lineWidth: 1))
+    }
+
+    private var cacheCard: some View {
+        Button { library.clearCache() } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles").font(.title3).foregroundStyle(.teal)
+                    .frame(width: 42, height: 42).background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 12))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("清理 App 缓存").font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                    Text("仅清理本 App 的缩略图缓存和临时文件").font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(15).background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        }.buttonStyle(.plain)
+    }
+
+    private func detail(for category: Category) -> String {
+        switch category {
+        case .screenshots: return "\(library.list(category).count) 张截图"
+        case .duplicates: return library.duplicates.isEmpty ? "扫描完全相同的照片" : "\(library.list(category).count) 张待检查"
+        case .similar: return library.similar.isEmpty ? "查找相似照片组合" : "\(library.list(category).count) 张待检查"
+        case .videos: return "\(library.list(category).count) 个视频"
+        case .large: return "\(library.list(category).count) 个大文件"
+        case .all: return "\(library.list(category).count) 项资源"
+        }
     }
 }
+
+struct CategoryCard: View {
+    let category: Category
+    let detail: String
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack {
+                Image(systemName: category.icon).font(.system(size: 20, weight: .medium)).foregroundStyle(Color.teal)
+                    .frame(width: 42, height: 42).background(Color.teal.opacity(0.10), in: RoundedRectangle(cornerRadius: 13))
+                Spacer()
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            VStack(alignment: .leading, spacing: 4) {
+                Text(category.rawValue).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .leading).padding(15)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.primary.opacity(0.04), lineWidth: 1))
+    }
+}
+
 @MainActor struct Gallery: View {
     @ObservedObject var library: Library
     let category: Category
