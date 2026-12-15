@@ -1,0 +1,29 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+<defs>
+ <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#fbfdff"/><stop offset="1" stop-color="#e8f5f8"/></linearGradient>
+ <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#a8e2f4"/><stop offset="1" stop-color="#e4f7ff"/></linearGradient>
+ <linearGradient id="teal" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#42d0bd"/><stop offset="1" stop-color="#0b9f9a"/></linearGradient>
+ <linearGradient id="mint" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#9be7ca"/><stop offset="1" stop-color="#56cdb4"/></linearGradient>
+ <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="18"/></filter>
+</defs>
+<rect width="1024" height="1024" fill="url(#bg)"/>
+<ellipse cx="505" cy="800" rx="340" ry="70" fill="#9bc9d7" opacity=".22" filter="url(#shadow)"/>
+<g transform="rotate(-10 480 500)">
+ <rect x="150" y="230" width="640" height="610" rx="76" fill="#bdece7" stroke="#fff" stroke-width="22"/>
+</g>
+<g transform="rotate(-4 520 530)">
+ <rect x="210" y="270" width="650" height="610" rx="78" fill="#bce9f8" stroke="#fff" stroke-width="22"/>
+</g>
+<rect x="270" y="310" width="620" height="600" rx="82" fill="#fff" />
+<rect x="310" y="350" width="540" height="510" rx="58" fill="url(#sky)"/>
+<circle cx="710" cy="470" r="62" fill="#ffdc7d"/>
+<path d="M310 680 L460 525 Q495 485 530 525 L700 710 L850 640 L850 860 L310 860Z" fill="url(#teal)"/>
+<path d="M430 860 L625 690 Q675 640 730 690 L850 790 L850 860Z" fill="url(#mint)"/>
+<path d="M180 235 Q250 220 320 150 L370 195 Q300 265 225 280Z" fill="#fff" opacity=".38"/>
+<path d="M850 170 L874 236 L940 260 L874 284 L850 350 L826 284 L760 260 L826 236Z" fill="#24bba9"/>
+<g transform="translate(700 660) rotate(32)">
+ <rect x="90" y="-90" width="84" height="310" rx="42" fill="url(#teal)" stroke="#fff" stroke-width="12"/>
+ <path d="M30 170 Q20 130 70 120 L190 120 Q240 130 230 180 L210 310 Q200 355 160 360 L100 360 Q60 355 50 310Z" fill="#fff" stroke="#e8f7f5" stroke-width="12"/>
+ <path d="M78 190 Q96 240 88 315 M130 180 Q148 245 140 330 M180 185 Q198 245 188 320" fill="none" stroke="#9bded8" stroke-width="13" stroke-linecap="round"/>
+</g>
+</svg>
