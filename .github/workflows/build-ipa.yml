@@ -8,9 +8,33 @@ permissions:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+      - name: Generate app icon asset
+        run: |
+          python3 -m pip install --quiet cairosvg
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          python3 - <<'PY'
+          import cairosvg
+          cairosvg.svg2png(url="Assets/AppIcon.svg", write_to="Assets.xcassets/AppIcon.appiconset/AppIcon.png", output_width=1024, output_height=1024)
+          PY
+          cat > Assets.xcassets/AppIcon.appiconset/Contents.json <<'JSON'
+          {
+            "images": [
+              {
+                "filename": "AppIcon.png",
+                "idiom": "universal",
+                "platform": "ios",
+                "size": "1024x1024"
+              }
+            ],
+            "info": { "author": "xcode", "version": 1 }
+          }
+          JSON
+      - name: Validate privacy description
+        run: |
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryUsageDescription' Info.plist
       - name: Build unsigned device app
         run: |
           set -o pipefail
@@ -27,7 +51,7 @@ jobs:
           unzip -t PhotoCleaner.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: PhotoCleaner-unsigned-IPA
+          name: PhotoCleaner-v1.1-unsigned-IPA
           path: PhotoCleaner.ipa
           if-no-files-found: error
           retention-days: 14
