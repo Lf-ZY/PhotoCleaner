@@ -76,6 +76,8 @@ actor Scanner {
     @Published var alertTitle = ""
     @Published var alertMessage = ""
     @Published var showSettingsAction = false
+    @Published var permissionDebug = ""
+    private var pendingAuthorizationID: UUID?
     private var job: Task<Void, Never>?
     private var generation = UUID()
     private let scanner = Scanner()
@@ -91,28 +93,78 @@ actor Scanner {
         guard let url = URL(string: UIApplication.openSettingsURLString) else { return }
         UIApplication.shared.open(url)
     }
-    func authorize() async {
-        guard !isRequestingAccess else { return }
-        permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        switch permission {
-        case .notDetermined:
-            isRequestingAccess = true
-            let result = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-            isRequestingAccess = false; permission = result
-            if result == .authorized || result == .limited {
-                reload()
-                present("相册已授权", result == .limited ? "当前可访问你选择的照片。你可以稍后在系统设置中扩大访问范围。" : "已获得照片访问权限，正在加载相册。")
-            } else if result == .denied {
-                present("尚未获得照片权限", "iOS 没有授予照片访问权限。请前往设置，在“照片”中允许“照片清理”访问。", settings: true)
-            } else {
-                present("无法访问照片", "当前设备限制了照片访问。请检查系统的屏幕使用时间或设备管理限制。", settings: true)
-            }
+    private func statusName(_ status: PHAuthorizationStatus) -> String {
+        switch status {
+        case .notDetermined: return "notDetermined（尚未请求）"
+        case .restricted: return "restricted（系统限制）"
+        case .denied: return "denied（已拒绝）"
+        case .authorized: return "authorized（完全访问）"
+        case .limited: return "limited（部分访问）"
+        @unknown default: return "unknown（未知状态）"
+        }
+    }
+
+    private func applyAuthorizationResult(_ status: PHAuthorizationStatus) {
+        permission = status
+        permissionDebug = "系统回调：\\(statusName(status))"
+        switch status {
         case .authorized, .limited:
-            reload(); present("相册已就绪", "已同步当前可访问的照片与视频。")
+            reload()
+            present("相册已授权", status == .limited ? "当前仅能访问你选择的照片。你可以稍后在系统设置中扩大访问范围。" : "已获得照片访问权限，正在加载相册。")
         case .denied:
-            present("需要照片访问权限", "你之前拒绝了照片访问。iOS 不会再次弹出授权窗口，请前往设置 → 照片，允许“照片清理”访问。", settings: true)
+            present("尚未获得照片权限", "iOS 已记录本次权限请求，但当前访问被拒绝。请前往设置 → 隐私与安全性 → 照片，找到“照片清理”并修改权限。", settings: true)
         case .restricted:
-            present("照片访问受限", "此设备的系统限制阻止了照片访问，请检查屏幕使用时间或设备管理设置。", settings: true)
+            present("照片访问受限", "设备的屏幕使用时间或管理策略限制了照片访问。", settings: true)
+        case .notDetermined:
+            present("系统尚未完成授权", "系统回调仍显示尚未决定。请稍后重试；如果设置中仍没有“照片清理”，请把本页诊断信息截图发给我。")
+        @unknown default:
+            present("无法确认权限状态", "请检查 iPhone 的照片隐私设置后重试。", settings: true)
+        }
+    }
+
+    func authorize() {
+        guard !isRequestingAccess else { return }
+        let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        permission = current
+        permissionDebug = "请求前：\\(statusName(current)) · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+
+        switch current {
+        case .authorized, .limited:
+            reload()
+            present("相册已就绪", "系统已允许照片访问。")
+        case .denied:
+            present("需要在设置中开启权限", "iOS 已经记录过你的选择，不会再次弹出首次授权窗口。请进入设置 → 隐私与安全性 → 照片，找到“照片清理”。", settings: true)
+        case .restricted:
+            present("照片访问受限", "请检查屏幕使用时间或设备管理限制。", settings: true)
+        case .notDetermined:
+            let requestID = UUID()
+            pendingAuthorizationID = requestID
+            isRequestingAccess = true
+            permissionDebug = "已调用 PhotoKit 授权接口 · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+
+            // Use Apple's explicit completion-handler API so the app can record
+            // the exact system result rather than waiting on an async bridge.
+            PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
+                Task { @MainActor [weak self] in
+                    guard let self, self.pendingAuthorizationID == requestID else { return }
+                    self.pendingAuthorizationID = nil
+                    self.isRequestingAccess = false
+                    self.applyAuthorizationResult(status)
+                }
+            }
+
+            // A watchdog prevents the UI from spinning forever if iOS never
+            // delivers the authorization callback. It does not grant access.
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 20_000_000_000)
+                guard let self, self.pendingAuthorizationID == requestID else { return }
+                self.pendingAuthorizationID = nil
+                self.isRequestingAccess = false
+                let latest = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                self.permission = latest
+                self.permissionDebug = "20 秒未收到 PhotoKit 回调 · 当前状态：\\(self.statusName(latest)) · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+                self.present("系统没有返回相册授权结果", "请确认当前安装的是最新版本。若“设置 → 隐私与安全性 → 照片”仍没有“照片清理”，说明 iOS 尚未登记这次请求。请把首页的诊断信息截图发给我。")
+            }
         @unknown default:
             present("无法确认权限状态", "请检查 iPhone 的照片隐私设置后重试。", settings: true)
         }
@@ -274,7 +326,7 @@ actor Scanner {
             Text("访问照片与视频").font(.title2.weight(.semibold))
             Text("授权后，照片清理才能读取缩略图、识别截图和重复照片。所有分析都在你的 iPhone 本机完成，不会上传照片。")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center).lineSpacing(4)
-            Button { Task { await library.authorize() } } label: {
+            Button { library.authorize() } label: {
                 HStack(spacing: 9) {
                     if library.isRequestingAccess { ProgressView().tint(.white) } else { Image(systemName: "lock.open") }
                     Text(library.isRequestingAccess ? "正在请求权限…" : "授权访问相册").fontWeight(.semibold)
@@ -287,6 +339,13 @@ actor Scanner {
             }
             Text("你可以随时在 iPhone「设置 → 隐私与安全性 → 照片」中修改权限。")
                 .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+            if !library.permissionDebug.isEmpty {
+                Text(library.permissionDebug)
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .multilineTextAlignment(.center)
+                    .textSelection(.enabled)
+            }
         }
         .padding(24).frame(maxWidth: .infinity)
         .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 24))
