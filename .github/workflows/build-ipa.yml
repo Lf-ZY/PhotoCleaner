@@ -1,4 +1,4 @@
-name: Build iPhone IPA
+name: Build PhotoCleaner iOS IPA
 on:
   workflow_dispatch:
   push:
@@ -52,7 +52,7 @@ jobs:
           unzip -t PhotoCleaner.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: PhotoCleaner-v1.1-unsigned-IPA
+          name: PhotoCleaner-v1.1.1-unsigned-IPA
           path: PhotoCleaner.ipa
           if-no-files-found: error
           retention-days: 14
