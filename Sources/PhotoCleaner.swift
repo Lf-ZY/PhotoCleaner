@@ -106,7 +106,7 @@ actor Scanner {
 
     private func applyAuthorizationResult(_ status: PHAuthorizationStatus) {
         permission = status
-        permissionDebug = "系统回调：\\(statusName(status))"
+        permissionDebug = "系统回调：\(statusName(status))"
         switch status {
         case .authorized, .limited:
             reload()
@@ -126,7 +126,7 @@ actor Scanner {
         guard !isRequestingAccess else { return }
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         permission = current
-        permissionDebug = "请求前：\\(statusName(current)) · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+        permissionDebug = "请求前：\(statusName(current)) · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
 
         switch current {
         case .authorized, .limited:
@@ -140,7 +140,7 @@ actor Scanner {
             let requestID = UUID()
             pendingAuthorizationID = requestID
             isRequestingAccess = true
-            permissionDebug = "已调用 PhotoKit 授权接口 · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+            permissionDebug = "已调用 PhotoKit 授权接口 · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
 
             // Use Apple's explicit completion-handler API so the app can record
             // the exact system result rather than waiting on an async bridge.
@@ -162,7 +162,7 @@ actor Scanner {
                 self.isRequestingAccess = false
                 let latest = PHPhotoLibrary.authorizationStatus(for: .readWrite)
                 self.permission = latest
-                self.permissionDebug = "20 秒未收到 PhotoKit 回调 · 当前状态：\\(self.statusName(latest)) · Bundle ID：\\(Bundle.main.bundleIdentifier ?? "unknown")"
+                self.permissionDebug = "20 秒未收到 PhotoKit 回调 · 当前状态：\(self.statusName(latest)) · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
                 self.present("系统没有返回相册授权结果", "请确认当前安装的是最新版本。若“设置 → 隐私与安全性 → 照片”仍没有“照片清理”，说明 iOS 尚未登记这次请求。请把首页的诊断信息截图发给我。")
             }
         @unknown default:
