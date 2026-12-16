@@ -62,7 +62,7 @@ actor Scanner {
     func matches(_ a: VNFeaturePrintObservation, _ b: VNFeaturePrintObservation) -> Bool { var d: Float = 0; do { try a.computeDistance(&d, to: b); return d < 10 } catch { return false } }
 }
 @MainActor final class Library: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
-    @Published var permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @Published var permission: PHAuthorizationStatus = .notDetermined
     @Published var items: [Item] = []
     @Published var duplicates: [PhotoGroup] = []
     @Published var similar: [PhotoGroup] = []
@@ -78,13 +78,39 @@ actor Scanner {
     @Published var showSettingsAction = false
     @Published var permissionDebug = ""
     private var pendingAuthorizationID: UUID?
+    private var authorizationWatchdog: Task<Void, Never>?
+    private var observingLibrary = false
     private var job: Task<Void, Never>?
     private var generation = UUID()
     private let scanner = Scanner()
-    override init() { super.init(); PHPhotoLibrary.shared().register(self) }
-    deinit { PHPhotoLibrary.shared().unregisterChangeObserver(self) }
-    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) { Task { @MainActor [weak self] in self?.reload() } }
+    // Do not touch PHPhotoLibrary during model initialization. Registration can
+    // itself trigger a privacy prompt before the application becomes active.
+    override init() { super.init() }
+    deinit { if observingLibrary { PHPhotoLibrary.shared().unregisterChangeObserver(self) } }
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in
+            guard let self, self.hasPhotoAccess else { return }
+            self.reload()
+        }
+    }
     private var hasPhotoAccess: Bool { permission == .authorized || permission == .limited }
+
+    private func trace(_ message: String, show: Bool = true) {
+        let line = "V1.1.2 · \(message)"
+        NSLog("[PhotoCleaner Authorization] %@", line)
+        if show { permissionDebug = line }
+    }
+    private func stopObserving() {
+        guard observingLibrary else { return }
+        PHPhotoLibrary.shared().unregisterChangeObserver(self)
+        observingLibrary = false
+    }
+    private func startObservingIfAuthorized() {
+        guard hasPhotoAccess, !observingLibrary else { return }
+        PHPhotoLibrary.shared().register(self)
+        observingLibrary = true
+        trace("权限已获准，已注册相册监听器", show: false)
+    }
 
     func present(_ title: String, _ message: String, settings: Bool = false) {
         alertTitle = title; alertMessage = message; showSettingsAction = settings; showAlert = true
@@ -95,7 +121,7 @@ actor Scanner {
     }
     private func statusName(_ status: PHAuthorizationStatus) -> String {
         switch status {
-        case .notDetermined: return "notDetermined（尚未请求）"
+        case .notDetermined: return "notDetermined（尚未决定）"
         case .restricted: return "restricted（系统限制）"
         case .denied: return "denied（已拒绝）"
         case .authorized: return "authorized（完全访问）"
@@ -104,80 +130,108 @@ actor Scanner {
         }
     }
 
-    private func applyAuthorizationResult(_ status: PHAuthorizationStatus) {
+    private func finishAuthorization(_ status: PHAuthorizationStatus, source: String) {
+        authorizationWatchdog?.cancel()
+        authorizationWatchdog = nil
+        pendingAuthorizationID = nil
+        isRequestingAccess = false
         permission = status
-        permissionDebug = "系统回调：\(statusName(status))"
+        trace("\(source)：\(statusName(status))")
         switch status {
         case .authorized, .limited:
             reload()
-            present("相册已授权", status == .limited ? "当前仅能访问你选择的照片。你可以稍后在系统设置中扩大访问范围。" : "已获得照片访问权限，正在加载相册。")
         case .denied:
-            present("尚未获得照片权限", "iOS 已记录本次权限请求，但当前访问被拒绝。请前往设置 → 隐私与安全性 → 照片，找到“照片清理”并修改权限。", settings: true)
+            clearUnauthorizedState()
+            present("尚未获得照片权限", "请在系统设置中允许照片访问。", settings: true)
         case .restricted:
-            present("照片访问受限", "设备的屏幕使用时间或管理策略限制了照片访问。", settings: true)
+            clearUnauthorizedState()
+            present("照片访问受限", "请检查屏幕使用时间或设备管理策略。", settings: true)
         case .notDetermined:
-            present("系统尚未完成授权", "系统回调仍显示尚未决定。请稍后重试；如果设置中仍没有“照片清理”，请把本页诊断信息截图发给我。")
+            present("系统尚未完成授权", "系统回调仍显示尚未决定，请保持 App 在前台后重试，并记录诊断信息。")
         @unknown default:
             present("无法确认权限状态", "请检查 iPhone 的照片隐私设置后重试。", settings: true)
         }
     }
 
     func authorize() {
-        guard !isRequestingAccess else { return }
+        guard pendingAuthorizationID == nil else { return }
+        guard UIApplication.shared.applicationState == .active else {
+            trace("App 尚未处于 active 状态，请返回前台后重试")
+            return
+        }
         let current = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         permission = current
-        permissionDebug = "请求前：\(statusName(current)) · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
-
+        trace("用户点击授权；active；\(statusName(current)) · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")")
         switch current {
         case .authorized, .limited:
             reload()
-            present("相册已就绪", "系统已允许照片访问。")
         case .denied:
-            present("需要在设置中开启权限", "iOS 已经记录过你的选择，不会再次弹出首次授权窗口。请进入设置 → 隐私与安全性 → 照片，找到“照片清理”。", settings: true)
+            clearUnauthorizedState()
+            present("需要在设置中开启权限", "iOS 已经记录过你的选择，请在设置中修改照片权限。", settings: true)
         case .restricted:
+            clearUnauthorizedState()
             present("照片访问受限", "请检查屏幕使用时间或设备管理限制。", settings: true)
         case .notDetermined:
             let requestID = UUID()
             pendingAuthorizationID = requestID
             isRequestingAccess = true
-            permissionDebug = "已调用 PhotoKit 授权接口 · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
-
-            // Use Apple's explicit completion-handler API so the app can record
-            // the exact system result rather than waiting on an async bridge.
+            trace("用户触发 readWrite 授权请求；等待系统回调")
             PHPhotoLibrary.requestAuthorization(for: .readWrite) { [weak self] status in
                 Task { @MainActor [weak self] in
-                    guard let self, self.pendingAuthorizationID == requestID else { return }
-                    self.pendingAuthorizationID = nil
-                    self.isRequestingAccess = false
-                    self.applyAuthorizationResult(status)
+                    guard let self else { return }
+                    self.trace("PhotoKit 回调：\(self.statusName(status))", show: false)
+                    guard self.pendingAuthorizationID == requestID else { return }
+                    self.finishAuthorization(status, source: "系统回调")
                 }
             }
 
-            // A watchdog prevents the UI from spinning forever if iOS never
-            // delivers the authorization callback. It does not grant access.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(nanoseconds: 20_000_000_000)
+            // A timeout is diagnostic only. Keep this request pending and accept
+            // a late callback; do not present a competing modal alert or send
+            // duplicate requests while the system may still be prompting.
+            authorizationWatchdog = Task { @MainActor [weak self] in
+                do { try await Task.sleep(nanoseconds: 30_000_000_000) } catch { return }
                 guard let self, self.pendingAuthorizationID == requestID else { return }
-                self.pendingAuthorizationID = nil
-                self.isRequestingAccess = false
-                let latest = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-                self.permission = latest
-                self.permissionDebug = "20 秒未收到 PhotoKit 回调 · 当前状态：\(self.statusName(latest)) · Bundle ID：\(Bundle.main.bundleIdentifier ?? "unknown")"
-                self.present("系统没有返回相册授权结果", "请确认当前安装的是最新版本。若“设置 → 隐私与安全性 → 照片”仍没有“照片清理”，说明 iOS 尚未登记这次请求。请把首页的诊断信息截图发给我。")
+                self.trace("30 秒尚未收到回调；仍等待系统响应。如无系统弹窗，请截图并完全退出 App 后重试。")
+                if UIApplication.shared.applicationState == .active {
+                    let latest = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                    if latest != .notDetermined {
+                        self.finishAuthorization(latest, source: "超时后复查")
+                    }
+                }
             }
         @unknown default:
             present("无法确认权限状态", "请检查 iPhone 的照片隐私设置后重试。", settings: true)
         }
     }
+
     func refreshAccess() {
-        permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
-        if hasPhotoAccess { reload() } else { items = []; selected = [] }
+        guard UIApplication.shared.applicationState == .active else { return }
+        // Checking an existing decision is safe; no observer, fetch or image
+        // manager is created here unless access has already been granted.
+        let latest = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if pendingAuthorizationID != nil {
+            if latest != .notDetermined {
+                finishAuthorization(latest, source: "返回前台复查")
+            }
+            return
+        }
+        permission = latest
+        trace("前台状态检查：\(statusName(latest))")
+        if hasPhotoAccess { reload() } else { clearUnauthorizedState() }
+    }
+    private func clearUnauthorizedState() {
+        stop()
+        if observingLibrary {
+            stopObserving()
+            Images.shared.clear()
+        }
+        items = []; selected = []; duplicates = []; similar = []
     }
     func reload() {
         stop()
         permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard hasPhotoAccess else { clearUnauthorizedState(); return }
         duplicates = []; similar = []; Images.shared.clear()
-        guard hasPhotoAccess else { items = []; selected = []; return }
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         let result: PHFetchResult<PHAsset> = PHAsset.fetchAssets(with: options)
@@ -185,6 +239,8 @@ actor Scanner {
         result.enumerateObjects { asset, _, _ in new.append(Item(asset: asset)) }
         items = new
         selected.formIntersection(Set(new.map(\.id)))
+        startObservingIfAuthorized()
+        trace("已加载 \(items.count) 项资源", show: false)
     }
     func groups(_ c: Category) -> [PhotoGroup] {
         switch c { case .duplicates: return duplicates; case .similar: return similar; default: return [] }
@@ -284,7 +340,7 @@ actor Scanner {
             .navigationTitle("照片清理").navigationBarTitleDisplayMode(.inline)
         }
         .tint(Color(red: 0.12, green: 0.53, blue: 0.50))
-        .task { library.refreshAccess() }
+        .task { if phase == .active { library.refreshAccess() } }
         .onChange(of: phase) { value in
             if value == .active { library.refreshAccess() }
             if value == .background { library.stop() }
@@ -329,7 +385,7 @@ actor Scanner {
             Button { library.authorize() } label: {
                 HStack(spacing: 9) {
                     if library.isRequestingAccess { ProgressView().tint(.white) } else { Image(systemName: "lock.open") }
-                    Text(library.isRequestingAccess ? "正在请求权限…" : "授权访问相册").fontWeight(.semibold)
+                    Text(library.isRequestingAccess ? "等待系统授权…" : "授权访问相册").fontWeight(.semibold)
                 }
                 .frame(maxWidth: .infinity).padding(.vertical, 14).foregroundStyle(.white)
                 .background(Color.teal, in: RoundedRectangle(cornerRadius: 14))

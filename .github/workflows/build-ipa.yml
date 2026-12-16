@@ -47,12 +47,14 @@ jobs:
           cp -R build/PhotoCleaner.app Payload/
           test -f Payload/PhotoCleaner.app/PhotoCleaner
           /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryUsageDescription' Payload/PhotoCleaner.app/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Payload/PhotoCleaner.app/Info.plist)" = "1.1.2"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Payload/PhotoCleaner.app/Info.plist)" = "4"
           file Payload/PhotoCleaner.app/PhotoCleaner
           zip -qry PhotoCleaner.ipa Payload
           unzip -t PhotoCleaner.ipa
       - uses: actions/upload-artifact@v4
         with:
-          name: PhotoCleaner-v1.1.1-unsigned-IPA
+          name: PhotoCleaner-v1.1.2-unsigned-IPA
           path: PhotoCleaner.ipa
           if-no-files-found: error
           retention-days: 14
