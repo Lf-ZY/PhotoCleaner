@@ -1,0 +1,57 @@
+name: Build PhotoPermissionTest IPA
+on:
+  push:
+    branches: [photo-permission-test]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: PhotoPermissionTest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate test app icon
+        run: |
+          python3 -m venv .venv
+          .venv/bin/pip install --quiet cairosvg
+          mkdir -p Assets.xcassets/AppIcon.appiconset
+          .venv/bin/python -c 'import cairosvg; cairosvg.svg2png(url="AppIcon.svg",write_to="Assets.xcassets/AppIcon.appiconset/AppIcon.png",output_width=1024,output_height=1024)'
+          echo '{"images":[{"filename":"AppIcon.png","idiom":"universal","platform":"ios","size":"1024x1024"}],"info":{"author":"xcode","version":1}}' > Assets.xcassets/AppIcon.appiconset/Contents.json
+      - name: Validate privacy keys
+        run: |
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryUsageDescription' Info.plist
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' Info.plist
+      - name: Build unsigned device app
+        run: |
+          set -o pipefail
+          xcodebuild -version
+          xcodebuild -project PhotoPermissionTest.xcodeproj -target PhotoPermissionTest -configuration Release -sdk iphoneos ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CONFIGURATION_BUILD_DIR="$PWD/build" build | tee build.log
+      - name: Package and validate IPA
+        run: |
+          mkdir -p Payload
+          cp -R build/PhotoPermissionTest.app Payload/
+          app=Payload/PhotoPermissionTest.app
+          test -f "$app/PhotoPermissionTest"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Info.plist")" = "com.example.photopermissiontest"
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$app/Info.plist")" = "1.0.0"
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryUsageDescription' "$app/Info.plist"
+          /usr/libexec/PlistBuddy -c 'Print :NSPhotoLibraryAddUsageDescription' "$app/Info.plist"
+          file "$app/PhotoPermissionTest"
+          zip -qry PhotoPermissionTest.ipa Payload
+          unzip -t PhotoPermissionTest.ipa
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PhotoPermissionTest-v1.0.0-unsigned-IPA
+          path: PhotoPermissionTest/PhotoPermissionTest.ipa
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: permission-test-build-log
+          path: PhotoPermissionTest/build.log
+          if-no-files-found: ignore
